@@ -1,0 +1,114 @@
+module Storage.Key exposing
+    ( Key
+    , key
+    , name
+    , string
+    , int
+    , float
+    , bool
+    , encode
+    , decoder
+    )
+
+
+{-| Type-safe storage key definitions with phantom types.
+
+A `Key a` binds a string name to a JSON encoder/decoder pair at definition
+time, ensuring that `get` and `set` always use matching codecs.
+
+# Creating Keys
+
+@docs Key, key, string, int, float, bool
+
+# Inspecting Keys
+
+@docs name, encode, decoder
+
+-}
+
+
+import Json.Decode
+import Json.Encode
+
+
+
+-- KEY TYPE
+
+
+{-| A type-safe storage key that knows what type of value it stores.
+
+The phantom type parameter `a` ensures that `get` and `set` use matching
+JSON codecs. Keys are constructed with `key`, which binds a string name
+to an encoder/decoder pair at definition time.
+-}
+type Key a
+    = Key String (a -> Json.Encode.Value) (Json.Decode.Decoder a)
+
+
+
+-- CREATING KEYS
+
+
+{-| Create a type-safe storage key.
+
+    userPrefsKey : Key UserPrefs
+    userPrefsKey =
+        Storage.Key.key "user-prefs" encodeUserPrefs userPrefsDecoder
+
+-}
+key : String -> (a -> Json.Encode.Value) -> Json.Decode.Decoder a -> Key a
+key keyName enc dec =
+    Key keyName enc dec
+
+
+{-| Create a key for a simple String value.
+-}
+string : String -> Key String
+string keyName =
+    Key keyName Json.Encode.string Json.Decode.string
+
+
+{-| Create a key for an Int value.
+-}
+int : String -> Key Int
+int keyName =
+    Key keyName Json.Encode.int Json.Decode.int
+
+
+{-| Create a key for a Float value.
+-}
+float : String -> Key Float
+float keyName =
+    Key keyName Json.Encode.float Json.Decode.float
+
+
+{-| Create a key for a Bool value.
+-}
+bool : String -> Key Bool
+bool keyName =
+    Key keyName Json.Encode.bool Json.Decode.bool
+
+
+
+-- INSPECTING KEYS
+
+
+{-| Get the raw string name of a key. Useful for debugging and logging.
+-}
+name : Key a -> String
+name (Key keyName _ _) =
+    keyName
+
+
+{-| Encode a value using the key's encoder.
+-}
+encode : Key a -> a -> Json.Encode.Value
+encode (Key _ enc _) value =
+    enc value
+
+
+{-| Get the decoder from a key.
+-}
+decoder : Key a -> Json.Decode.Decoder a
+decoder (Key _ _ dec) =
+    dec

@@ -1,0 +1,637 @@
+module Test.Storage exposing (main, tests)
+
+import Basics exposing (..)
+import Json.Decode
+import Json.Encode
+import Result exposing (..)
+import Storage
+import Storage.Event
+import Storage.Key as Key
+import Storage.Local as Local
+import Storage.Session as Session
+import Task
+import Test exposing (..)
+import Expect
+
+
+main : Test
+main =
+    tests
+
+
+tests : Test
+tests =
+    describe "Storage"
+        [ keyTests
+        , keyEncoderTests
+        , keyDecoderTests
+        , customKeyTests
+        , errorTests
+        , storageChangeTests
+        , typedChangeTests
+        , storageAreaTests
+        , taskConstructionTests
+        , convenienceTests
+        ]
+
+
+
+-- KEY TESTS
+
+
+keyTests : Test
+keyTests =
+    describe "Storage.Key names"
+        [ test "string key name" <|
+            \() ->
+                Key.name (Key.string "my-key")
+                    |> Expect.equal "my-key"
+        , test "int key name" <|
+            \() ->
+                Key.name (Key.int "counter")
+                    |> Expect.equal "counter"
+        , test "float key name" <|
+            \() ->
+                Key.name (Key.float "ratio")
+                    |> Expect.equal "ratio"
+        , test "bool key name" <|
+            \() ->
+                Key.name (Key.bool "flag")
+                    |> Expect.equal "flag"
+        , test "custom key name" <|
+            \() ->
+                Key.name (Key.key "custom" Json.Encode.string Json.Decode.string)
+                    |> Expect.equal "custom"
+        , test "empty string key name" <|
+            \() ->
+                Key.name (Key.string "")
+                    |> Expect.equal ""
+        , test "key with special characters" <|
+            \() ->
+                Key.name (Key.string "app:user-prefs.v2")
+                    |> Expect.equal "app:user-prefs.v2"
+        , test "key with unicode" <|
+            \() ->
+                Key.name (Key.string "日本語キー")
+                    |> Expect.equal "日本語キー"
+        ]
+
+
+
+-- KEY ENCODER TESTS
+
+
+keyEncoderTests : Test
+keyEncoderTests =
+    describe "Storage.Key encoders"
+        [ test "string key encodes string" <|
+            \() ->
+                Json.Encode.encode 0 (Key.encode (Key.string "k") "hello")
+                    |> Expect.equal "\"hello\""
+        , test "int key encodes int" <|
+            \() ->
+                Json.Encode.encode 0 (Key.encode (Key.int "k") 42)
+                    |> Expect.equal "42"
+        , test "float key encodes float" <|
+            \() ->
+                Json.Encode.encode 0 (Key.encode (Key.float "k") 3.14)
+                    |> Expect.equal "3.14"
+        , test "bool key encodes true" <|
+            \() ->
+                Json.Encode.encode 0 (Key.encode (Key.bool "k") True)
+                    |> Expect.equal "true"
+        , test "bool key encodes false" <|
+            \() ->
+                Json.Encode.encode 0 (Key.encode (Key.bool "k") False)
+                    |> Expect.equal "false"
+        , test "int key encodes zero" <|
+            \() ->
+                Json.Encode.encode 0 (Key.encode (Key.int "k") 0)
+                    |> Expect.equal "0"
+        , test "int key encodes negative" <|
+            \() ->
+                Json.Encode.encode 0 (Key.encode (Key.int "k") -99)
+                    |> Expect.equal "-99"
+        , test "string key encodes empty string" <|
+            \() ->
+                Json.Encode.encode 0 (Key.encode (Key.string "k") "")
+                    |> Expect.equal "\"\""
+        , test "string key encodes unicode" <|
+            \() ->
+                Json.Encode.encode 0 (Key.encode (Key.string "k") "héllo")
+                    |> Expect.equal "\"héllo\""
+        ]
+
+
+
+-- KEY DECODER TESTS
+
+
+keyDecoderTests : Test
+keyDecoderTests =
+    describe "Storage.Key decoders"
+        [ test "string key decodes string" <|
+            \() ->
+                Json.Decode.decodeString (Key.decoder (Key.string "k")) "\"hello\""
+                    |> Expect.equal (Ok "hello")
+        , test "int key decodes int" <|
+            \() ->
+                Json.Decode.decodeString (Key.decoder (Key.int "k")) "42"
+                    |> Expect.equal (Ok 42)
+        , test "float key decodes float" <|
+            \() ->
+                Json.Decode.decodeString (Key.decoder (Key.float "k")) "3.14"
+                    |> Expect.equal (Ok 3.14)
+        , test "bool key decodes true" <|
+            \() ->
+                Json.Decode.decodeString (Key.decoder (Key.bool "k")) "true"
+                    |> Expect.equal (Ok True)
+        , test "bool key decodes false" <|
+            \() ->
+                Json.Decode.decodeString (Key.decoder (Key.bool "k")) "false"
+                    |> Expect.equal (Ok False)
+        , test "string decoder rejects number" <|
+            \() ->
+                Json.Decode.decodeString (Key.decoder (Key.string "k")) "42"
+                    |> isErr
+                    |> Expect.equal True
+        , test "int decoder rejects string" <|
+            \() ->
+                Json.Decode.decodeString (Key.decoder (Key.int "k")) "\"hello\""
+                    |> isErr
+                    |> Expect.equal True
+        , test "bool decoder rejects number" <|
+            \() ->
+                Json.Decode.decodeString (Key.decoder (Key.bool "k")) "1"
+                    |> isErr
+                    |> Expect.equal True
+        , test "float decoder decodes whole number" <|
+            \() ->
+                Json.Decode.decodeString (Key.decoder (Key.float "k")) "5"
+                    |> Expect.equal (Ok 5.0)
+        ]
+
+
+
+-- CUSTOM KEY TESTS
+
+
+customKeyTests : Test
+customKeyTests =
+    describe "Custom keys"
+        [ test "custom key with object encoder" <|
+            \() ->
+                let
+                    enc v =
+                        Json.Encode.object [ ( "x", Json.Encode.int v ) ]
+
+                    k =
+                        Key.key "point" enc (Json.Decode.field "x" Json.Decode.int)
+                in
+                Json.Encode.encode 0 (Key.encode k 5)
+                    |> Expect.equal "{\"x\":5}"
+        , test "custom key with object decoder" <|
+            \() ->
+                let
+                    enc v =
+                        Json.Encode.object [ ( "x", Json.Encode.int v ) ]
+
+                    k =
+                        Key.key "point" enc (Json.Decode.field "x" Json.Decode.int)
+                in
+                Json.Decode.decodeString (Key.decoder k) "{\"x\":5}"
+                    |> Expect.equal (Ok 5)
+        , test "custom key roundtrip through json" <|
+            \() ->
+                let
+                    enc v =
+                        Json.Encode.list Json.Encode.int v
+
+                    k =
+                        Key.key "nums" enc (Json.Decode.list Json.Decode.int)
+
+                    encoded =
+                        Json.Encode.encode 0 (Key.encode k [ 1, 2, 3 ])
+                in
+                Json.Decode.decodeString (Key.decoder k) encoded
+                    |> Expect.equal (Ok [ 1, 2, 3 ])
+        , test "custom key with nullable" <|
+            \() ->
+                let
+                    enc v =
+                        case v of
+                            Just s ->
+                                Json.Encode.string s
+
+                            Nothing ->
+                                Json.Encode.null
+
+                    k =
+                        Key.key "maybe" enc (Json.Decode.nullable Json.Decode.string)
+                in
+                Json.Decode.decodeString (Key.decoder k) "null"
+                    |> Expect.equal (Ok Nothing)
+        ]
+
+
+
+-- ERROR TESTS
+
+
+errorTests : Test
+errorTests =
+    describe "Storage.Error"
+        [ test "QuotaExceeded exists" <|
+            \() ->
+                let
+                    err =
+                        Storage.QuotaExceeded
+                in
+                Expect.pass
+        , test "DecodingError contains message" <|
+            \() ->
+                let
+                    err =
+                        Storage.DecodingError "bad json"
+                in
+                case err of
+                    Storage.DecodingError msg ->
+                        Expect.equal msg "bad json"
+
+                    _ ->
+                        Expect.fail "wrong constructor"
+        , test "StorageUnavailable exists" <|
+            \() ->
+                let
+                    err =
+                        Storage.StorageUnavailable
+                in
+                Expect.pass
+        , test "KeyNotFound contains key name" <|
+            \() ->
+                let
+                    err =
+                        Storage.KeyNotFound "missing-key"
+                in
+                case err of
+                    Storage.KeyNotFound name ->
+                        Expect.equal name "missing-key"
+
+                    _ ->
+                        Expect.fail "wrong constructor"
+        , test "errors are distinct" <|
+            \() ->
+                let
+                    e1 =
+                        Storage.QuotaExceeded
+
+                    e2 =
+                        Storage.StorageUnavailable
+                in
+                Expect.notEqual e1 e2
+        , test "KeyNotFound different keys are distinct" <|
+            \() ->
+                let
+                    e1 =
+                        Storage.KeyNotFound "a"
+
+                    e2 =
+                        Storage.KeyNotFound "b"
+                in
+                Expect.notEqual e1 e2
+        , test "same KeyNotFound are equal" <|
+            \() ->
+                let
+                    e1 =
+                        Storage.KeyNotFound "same"
+
+                    e2 =
+                        Storage.KeyNotFound "same"
+                in
+                Expect.equal e1 e2
+        ]
+
+
+
+-- STORAGE CHANGE TESTS
+
+
+storageChangeTests : Test
+storageChangeTests =
+    describe "StorageChange"
+        [ test "full change record" <|
+            \() ->
+                let
+                    change : Storage.Event.StorageChange
+                    change =
+                        { key = Just "test-key"
+                        , oldValue = Just "old"
+                        , newValue = Just "new"
+                        , url = "http://example.com"
+                        }
+                in
+                Expect.equal change.key (Just "test-key")
+        , test "clear event (null key)" <|
+            \() ->
+                let
+                    change : Storage.Event.StorageChange
+                    change =
+                        { key = Nothing
+                        , oldValue = Nothing
+                        , newValue = Nothing
+                        , url = "http://example.com"
+                        }
+                in
+                Expect.equal change.key Nothing
+        , test "removal event (null newValue)" <|
+            \() ->
+                let
+                    change : Storage.Event.StorageChange
+                    change =
+                        { key = Just "removed-key"
+                        , oldValue = Just "was-here"
+                        , newValue = Nothing
+                        , url = "http://example.com"
+                        }
+                in
+                Expect.equal change.newValue Nothing
+        , test "addition event (null oldValue)" <|
+            \() ->
+                let
+                    change : Storage.Event.StorageChange
+                    change =
+                        { key = Just "new-key"
+                        , oldValue = Nothing
+                        , newValue = Just "added"
+                        , url = "http://example.com"
+                        }
+                in
+                Expect.equal change.oldValue Nothing
+        , test "change url" <|
+            \() ->
+                let
+                    change : Storage.Event.StorageChange
+                    change =
+                        { key = Just "k"
+                        , oldValue = Nothing
+                        , newValue = Nothing
+                        , url = "http://other-tab.example.com/page"
+                        }
+                in
+                Expect.equal change.url "http://other-tab.example.com/page"
+        ]
+
+
+
+-- TYPED CHANGE TESTS
+
+
+typedChangeTests : Test
+typedChangeTests =
+    describe "TypedChange"
+        [ test "string typed change" <|
+            \() ->
+                let
+                    change : Storage.Event.TypedChange String
+                    change =
+                        { oldValue = Just "old"
+                        , newValue = Just "new"
+                        , url = "http://example.com"
+                        }
+                in
+                Expect.equal change.newValue (Just "new")
+        , test "int typed change" <|
+            \() ->
+                let
+                    change : Storage.Event.TypedChange Int
+                    change =
+                        { oldValue = Just 1
+                        , newValue = Just 2
+                        , url = ""
+                        }
+                in
+                Expect.equal change.oldValue (Just 1)
+        , test "typed change with Nothing values" <|
+            \() ->
+                let
+                    change : Storage.Event.TypedChange Int
+                    change =
+                        { oldValue = Nothing
+                        , newValue = Nothing
+                        , url = ""
+                        }
+                in
+                Expect.equal change.oldValue Nothing
+        , test "typed change url field" <|
+            \() ->
+                let
+                    change : Storage.Event.TypedChange Bool
+                    change =
+                        { oldValue = Nothing
+                        , newValue = Just True
+                        , url = "http://example.com/path"
+                        }
+                in
+                Expect.equal change.url "http://example.com/path"
+        ]
+
+
+
+-- STORAGE AREA TESTS
+
+
+storageAreaTests : Test
+storageAreaTests =
+    describe "Storage areas"
+        [ test "Local.area is a StorageArea" <|
+            \() ->
+                let
+                    _ =
+                        Local.area
+                in
+                Expect.pass
+        , test "Session.area is a StorageArea" <|
+            \() ->
+                let
+                    _ =
+                        Session.area
+                in
+                Expect.pass
+        ]
+
+
+
+-- TASK CONSTRUCTION TESTS
+
+
+taskConstructionTests : Test
+taskConstructionTests =
+    describe "Task construction"
+        [ test "get creates a Task" <|
+            \() ->
+                let
+                    _ =
+                        Storage.get Local.area (Key.string "test")
+                in
+                Expect.pass
+        , test "set creates a Task" <|
+            \() ->
+                let
+                    _ =
+                        Storage.set Local.area (Key.string "test") "value"
+                in
+                Expect.pass
+        , test "remove creates a Task" <|
+            \() ->
+                let
+                    _ =
+                        Storage.remove Local.area (Key.string "test")
+                in
+                Expect.pass
+        , test "clear creates a Task" <|
+            \() ->
+                let
+                    _ =
+                        Storage.clear Local.area
+                in
+                Expect.pass
+        , test "keys creates a Task" <|
+            \() ->
+                let
+                    _ =
+                        Storage.keys Local.area
+                in
+                Expect.pass
+        , test "length creates a Task" <|
+            \() ->
+                let
+                    _ =
+                        Storage.length Local.area
+                in
+                Expect.pass
+        , test "member creates a Task" <|
+            \() ->
+                let
+                    _ =
+                        Storage.member Local.area (Key.string "test")
+                in
+                Expect.pass
+        , test "getWithDefault creates a Task" <|
+            \() ->
+                let
+                    _ =
+                        Storage.getWithDefault Local.area (Key.string "test") "default"
+                in
+                Expect.pass
+        , test "get with int key" <|
+            \() ->
+                let
+                    _ =
+                        Storage.get Local.area (Key.int "counter")
+                in
+                Expect.pass
+        , test "set with bool key" <|
+            \() ->
+                let
+                    _ =
+                        Storage.set Session.area (Key.bool "flag") True
+                in
+                Expect.pass
+        , test "set with float key" <|
+            \() ->
+                let
+                    _ =
+                        Storage.set Local.area (Key.float "ratio") 0.5
+                in
+                Expect.pass
+        , test "get with custom key" <|
+            \() ->
+                let
+                    k =
+                        Key.key "custom" (Json.Encode.list Json.Encode.int) (Json.Decode.list Json.Decode.int)
+
+                    _ =
+                        Storage.get Local.area k
+                in
+                Expect.pass
+        ]
+
+
+
+-- CONVENIENCE FUNCTION TESTS
+
+
+convenienceTests : Test
+convenienceTests =
+    describe "Convenience functions"
+        [ test "Local.get creates a Task" <|
+            \() ->
+                let
+                    _ =
+                        Local.get (Key.string "test")
+                in
+                Expect.pass
+        , test "Local.set creates a Task" <|
+            \() ->
+                let
+                    _ =
+                        Local.set (Key.string "test") "value"
+                in
+                Expect.pass
+        , test "Local.remove creates a Task" <|
+            \() ->
+                let
+                    _ =
+                        Local.remove (Key.string "test")
+                in
+                Expect.pass
+        , test "Local.clear creates a Task" <|
+            \() ->
+                let
+                    _ =
+                        Local.clear
+                in
+                Expect.pass
+        , test "Session.get creates a Task" <|
+            \() ->
+                let
+                    _ =
+                        Session.get (Key.string "test")
+                in
+                Expect.pass
+        , test "Session.set creates a Task" <|
+            \() ->
+                let
+                    _ =
+                        Session.set (Key.string "test") "value"
+                in
+                Expect.pass
+        , test "Session.remove creates a Task" <|
+            \() ->
+                let
+                    _ =
+                        Session.remove (Key.string "test")
+                in
+                Expect.pass
+        , test "Session.clear creates a Task" <|
+            \() ->
+                let
+                    _ =
+                        Session.clear
+                in
+                Expect.pass
+        ]
+
+
+
+-- HELPERS
+
+
+isErr : Result a b -> Bool
+isErr result =
+    case result of
+        Ok _ ->
+            False
+
+        Err _ ->
+            True

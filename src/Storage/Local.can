@@ -1,0 +1,78 @@
+module Storage.Local exposing
+    ( area
+    , get
+    , set
+    , remove
+    , clear
+    )
+
+
+{-| Convenience functions for localStorage.
+
+Data persists across browser sessions until explicitly removed.
+Shared across all tabs/windows with the same origin.
+
+
+# Storage Area
+
+@docs area
+
+
+# Operations
+
+@docs get, set, remove, clear
+
+-}
+
+
+foreign import javascript "external/storage.js" as StorageFFI
+
+import Storage exposing (Error, StorageArea)
+import Storage.Key exposing (Key)
+import Task exposing (Task)
+
+
+
+-- STORAGE AREA
+
+
+{-| The localStorage area.
+
+Data persists across browser sessions until explicitly removed.
+Shared across all tabs/windows with the same origin.
+-}
+area : StorageArea
+area =
+    StorageFFI.getLocalStorage ()
+
+
+
+-- CONVENIENCE FUNCTIONS
+
+
+{-| Convenience: get from localStorage.
+-}
+get : Key a -> Task Error a
+get keyVal =
+    Storage.get area keyVal
+
+
+{-| Convenience: set in localStorage.
+-}
+set : Key a -> a -> Task Error ()
+set keyVal value =
+    Storage.set area keyVal value
+
+
+{-| Convenience: remove from localStorage.
+-}
+remove : Key a -> Task Error ()
+remove keyVal =
+    Storage.remove area keyVal
+
+
+{-| Convenience: clear localStorage.
+-}
+clear : Task Error ()
+clear =
+    Storage.clear area

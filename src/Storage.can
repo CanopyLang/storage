@@ -1,0 +1,227 @@
+module Storage exposing
+    ( StorageArea
+    , Error(..)
+    , get
+    , set
+    , getWithDefault
+    , remove
+    , clear
+    , keys
+    , length
+    , member
+    )
+
+
+{-| Type-safe localStorage and sessionStorage wrapper with JSON codec
+integration and structured error handling.
+
+Use `Storage.Local` or `Storage.Session` for convenience functions that
+automatically select the storage area.
+
+
+# Storage Area
+
+@docs StorageArea
+
+
+# Errors
+
+@docs Error
+
+
+# Reading
+
+@docs get, getWithDefault, member
+
+
+# Writing
+
+@docs set, remove, clear
+
+
+# Querying
+
+@docs keys, length
+
+-}
+
+
+foreign import javascript "external/storage.js" as StorageFFI
+
+import Json.Decode
+import Json.Encode
+import Storage.Key as Key exposing (Key)
+import Task exposing (Task)
+
+
+
+-- TYPES
+
+
+{-| Opaque type representing a storage area (localStorage or sessionStorage).
+
+You cannot construct this directly — use `Storage.Local.area` or
+`Storage.Session.area` to obtain one.
+-}
+type StorageArea
+    = StorageArea
+
+
+{-| Errors that can occur during storage operations.
+-}
+type Error
+    = QuotaExceeded
+    | DecodingError String
+    | StorageUnavailable
+    | KeyNotFound String
+
+
+
+-- READING
+
+
+{-| Retrieve a value from storage by its typed key.
+
+Returns `Err (KeyNotFound name)` if the key does not exist, or
+`Err (DecodingError msg)` if the stored value cannot be decoded.
+-}
+get : StorageArea -> Key a -> Task Error a
+get area keyVal =
+    StorageFFI.getItem area (Key.name keyVal)
+        |> Task.andThen (decodeResult keyVal)
+
+
+decodeResult : Key a -> Maybe String -> Task Error a
+decodeResult keyVal maybeRaw =
+    case maybeRaw of
+        Nothing ->
+            Task.fail (KeyNotFound (Key.name keyVal))
+
+        Just raw ->
+            case Json.Decode.decodeString (Key.decoder keyVal) raw of
+                Ok value ->
+                    Task.succeed value
+
+                Err err ->
+                    Task.fail (DecodingError (Json.Decode.errorToString err))
+
+
+{-| Retrieve a value with a fallback default.
+
+If the key does not exist or decoding fails, returns the default value
+instead of an error.
+-}
+getWithDefault : StorageArea -> Key a -> a -> Task Error a
+getWithDefault area keyVal default =
+    StorageFFI.getItem area (Key.name keyVal)
+        |> Task.andThen (decodeWithDefault keyVal default)
+
+
+decodeWithDefault : Key a -> a -> Maybe String -> Task Error a
+decodeWithDefault keyVal default maybeRaw =
+    case maybeRaw of
+        Nothing ->
+            Task.succeed default
+
+        Just raw ->
+            case Json.Decode.decodeString (Key.decoder keyVal) raw of
+                Ok value ->
+                    Task.succeed value
+
+                Err _ ->
+                    Task.succeed default
+
+
+{-| Check whether a key exists in storage without decoding the value.
+-}
+member : StorageArea -> Key a -> Task Error Bool
+member area keyVal =
+    StorageFFI.getItem area (Key.name keyVal)
+        |> Task.map isSomething
+
+
+isSomething : Maybe a -> Bool
+isSomething val =
+    case val of
+        Just _ ->
+            True
+
+        Nothing ->
+            False
+
+
+
+-- WRITING
+
+
+{-| Store a value under a typed key.
+
+The value is encoded to JSON using the key's encoder, then stored as a
+string. Returns `Err QuotaExceeded` if the storage area is full.
+-}
+set : StorageArea -> Key a -> a -> Task Error ()
+set area keyVal value =
+    let
+        encoded =
+            Json.Encode.encode 0 (Key.encode keyVal value)
+    in
+    StorageFFI.setItem area (Key.name keyVal) encoded
+
+
+{-| Remove a key and its value from storage.
+
+Succeeds silently if the key does not exist (matches Web Storage spec).
+-}
+remove : StorageArea -> Key a -> Task Error ()
+remove area keyVal =
+    StorageFFI.removeItem area (Key.name keyVal)
+
+
+{-| Remove all key/value pairs from the storage area.
+
+This affects ALL keys in the storage area, not just those created by
+your application. Use with caution.
+-}
+clear : StorageArea -> Task Error ()
+clear area =
+    StorageFFI.clear area
+
+
+
+-- QUERYING
+
+
+{-| Get all keys currently stored in the storage area.
+
+Returns raw string key names. Useful for debugging or migration.
+-}
+keys : StorageArea -> Task Error (List String)
+keys area =
+    StorageFFI.storageLength area
+        |> Task.andThen (collectKeys area 0)
+
+
+collectKeys : StorageArea -> Int -> Int -> Task Error (List String)
+collectKeys area index total =
+    if index >= total then
+        Task.succeed []
+
+    else
+        StorageFFI.keyAt area index
+            |> Task.andThen
+                (\maybeKey ->
+                    case maybeKey of
+                        Just k ->
+                            collectKeys area (index + 1) total
+                                |> Task.map (\rest -> k :: rest)
+
+                        Nothing ->
+                            collectKeys area (index + 1) total
+                )
+
+
+{-| Get the number of key/value pairs in the storage area.
+-}
+length : StorageArea -> Task Error Int
+length area =
+    StorageFFI.storageLength area

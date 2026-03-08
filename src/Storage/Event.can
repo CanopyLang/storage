@@ -1,0 +1,218 @@
+effect module Storage.Event where { subscription = MySub } exposing
+    ( onChange
+    , onKeyChange
+    , onAnyChange
+    , StorageChange
+    , TypedChange
+    , subMap
+    )
+
+
+{-| Subscribe to cross-tab storage change events.
+
+The `window.storage` event fires when another tab or window modifies
+localStorage. It does NOT fire for changes made by the current tab, and
+it does NOT fire for sessionStorage changes.
+
+
+# Types
+
+@docs StorageChange, TypedChange
+
+
+# Subscriptions
+
+@docs onChange, onKeyChange, onAnyChange
+
+-}
+
+
+foreign import javascript "external/storage.js" as StorageFFI
+
+import Dict
+import Json.Decode
+import Json.Encode
+import Platform
+import Process
+import Storage.Key as Key exposing (Key)
+import Task exposing (Task)
+
+
+
+-- TYPES
+
+
+{-| A cross-tab storage change event.
+
+Fires when another document (tab/window) with the same origin modifies
+localStorage. Does NOT fire for sessionStorage changes or for changes
+made by the current tab.
+-}
+type alias StorageChange =
+    { key : Maybe String
+    , oldValue : Maybe String
+    , newValue : Maybe String
+    , url : String
+    }
+
+
+{-| A typed storage change for a specific key.
+
+When you subscribe to changes on a typed `Key a`, the raw string values
+are automatically decoded for you.
+-}
+type alias TypedChange a =
+    { oldValue : Maybe a
+    , newValue : Maybe a
+    , url : String
+    }
+
+
+
+-- SUBSCRIPTIONS
+
+
+{-| Subscribe to ALL localStorage changes from other tabs.
+
+Fires whenever any key in localStorage is modified by another tab/window
+at the same origin. The current tab's own changes do NOT trigger this.
+-}
+onChange : (StorageChange -> msg) -> Sub msg
+onChange tagger =
+    subscription (OnChange tagger)
+
+
+{-| Subscribe to changes on a specific typed key from other tabs.
+
+Automatically decodes old and new values using the key's decoder. If
+decoding fails, the corresponding field in `TypedChange` is `Nothing`.
+-}
+onKeyChange : Key a -> (TypedChange a -> msg) -> Sub msg
+onKeyChange keyVal tagger =
+    let
+        dec =
+            Key.decoder keyVal
+
+        handler change =
+            tagger
+                { oldValue = decodeRawValue dec change.oldValue
+                , newValue = decodeRawValue dec change.newValue
+                , url = change.url
+                }
+    in
+    subscription (OnFiltered (Key.name keyVal) handler)
+
+
+{-| Subscribe to know when ANY storage change happens, ignoring details.
+
+Useful for triggering a full re-read of storage state.
+-}
+onAnyChange : msg -> Sub msg
+onAnyChange msg =
+    subscription (OnAnyChange msg)
+
+
+
+-- EFFECT MANAGER INTERNALS
+
+
+type MySub msg
+    = OnChange (StorageChange -> msg)
+    | OnFiltered String (StorageChange -> msg)
+    | OnAnyChange msg
+
+
+subMap : (a -> b) -> MySub a -> MySub b
+subMap func sub =
+    case sub of
+        OnChange tagger ->
+            OnChange (\change -> func (tagger change))
+
+        OnFiltered keyName handler ->
+            OnFiltered keyName (\change -> func (handler change))
+
+        OnAnyChange msg ->
+            OnAnyChange (func msg)
+
+
+type alias State msg =
+    { process : Maybe Process.Id
+    , subs : List (MySub msg)
+    }
+
+
+init : Task Never (State msg)
+init =
+    Task.succeed { process = Nothing, subs = [] }
+
+
+type alias SelfMsg =
+    Json.Decode.Value
+
+
+onEffects : Platform.Router msg SelfMsg -> List (MySub msg) -> State msg -> Task Never (State msg)
+onEffects router subs state =
+    case ( state.process, subs ) of
+        ( Nothing, [] ) ->
+            Task.succeed state
+
+        ( Just pid, [] ) ->
+            Process.kill pid
+                |> Task.andThen (\_ -> Task.succeed { process = Nothing, subs = [] })
+
+        ( Nothing, _ ) ->
+            StorageFFI.listen (\event -> Platform.sendToSelf router event)
+                |> Task.andThen (\pid -> Task.succeed { process = Just pid, subs = subs })
+
+        ( Just _, _ ) ->
+            Task.succeed { state | subs = subs }
+
+
+onSelfMsg : Platform.Router msg SelfMsg -> SelfMsg -> State msg -> Task Never (State msg)
+onSelfMsg router rawEvent state =
+    let
+        change =
+            StorageFFI.decodeStorageEvent rawEvent
+
+        messages =
+            List.filterMap (toMessage change) state.subs
+    in
+    Task.sequence (List.map (Platform.sendToApp router) messages)
+        |> Task.andThen (\_ -> Task.succeed state)
+
+
+toMessage : StorageChange -> MySub msg -> Maybe msg
+toMessage change sub =
+    case sub of
+        OnChange tagger ->
+            Just (tagger change)
+
+        OnFiltered keyName handler ->
+            case change.key of
+                Just k ->
+                    if k == keyName then
+                        Just (handler change)
+
+                    else
+                        Nothing
+
+                Nothing ->
+                    Nothing
+
+        OnAnyChange msg ->
+            Just msg
+
+
+decodeRawValue : Json.Decode.Decoder a -> Maybe String -> Maybe a
+decodeRawValue dec maybeRaw =
+    case maybeRaw of
+        Nothing ->
+            Nothing
+
+        Just raw ->
+            case Json.Decode.decodeString dec raw of
+                Ok val ->
+                    Just val
+
+                Err _ ->
+                    Nothing
