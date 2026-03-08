@@ -32,6 +32,15 @@ tests =
         , storageAreaTests
         , taskConstructionTests
         , convenienceTests
+        , eventDecoderTests
+        , decodeRawValueTests
+        , decodeResultPureTests
+        , decodeWithDefaultPureTests
+        , isSomethingTests
+        , matchKeyTests
+        , subMapTests
+        , toMessageTests
+        , resultToTaskTests
         ]
 
 
@@ -620,6 +629,435 @@ convenienceTests =
                         Session.clear
                 in
                 Expect.pass
+        ]
+
+
+
+-- EVENT DECODER TESTS
+
+
+eventDecoderTests : Test
+eventDecoderTests =
+    describe "storageEventDecoder"
+        [ test "decodes full storage event" <|
+            \() ->
+                let
+                    json =
+                        "{\"key\":\"test-key\",\"oldValue\":\"old\",\"newValue\":\"new\",\"url\":\"http://example.com\"}"
+                in
+                Json.Decode.decodeString Storage.Event.storageEventDecoder json
+                    |> Expect.equal (Ok { key = Just "test-key", oldValue = Just "old", newValue = Just "new", url = "http://example.com" })
+        , test "decodes event with null key (clear)" <|
+            \() ->
+                let
+                    json =
+                        "{\"key\":null,\"oldValue\":null,\"newValue\":null,\"url\":\"http://example.com\"}"
+                in
+                Json.Decode.decodeString Storage.Event.storageEventDecoder json
+                    |> Expect.equal (Ok { key = Nothing, oldValue = Nothing, newValue = Nothing, url = "http://example.com" })
+        , test "decodes event with null oldValue (addition)" <|
+            \() ->
+                let
+                    json =
+                        "{\"key\":\"new-key\",\"oldValue\":null,\"newValue\":\"added\",\"url\":\"http://x.com\"}"
+                in
+                Json.Decode.decodeString Storage.Event.storageEventDecoder json
+                    |> Expect.equal (Ok { key = Just "new-key", oldValue = Nothing, newValue = Just "added", url = "http://x.com" })
+        , test "decodes event with null newValue (removal)" <|
+            \() ->
+                let
+                    json =
+                        "{\"key\":\"removed\",\"oldValue\":\"was-here\",\"newValue\":null,\"url\":\"http://x.com\"}"
+                in
+                Json.Decode.decodeString Storage.Event.storageEventDecoder json
+                    |> Expect.equal (Ok { key = Just "removed", oldValue = Just "was-here", newValue = Nothing, url = "http://x.com" })
+        , test "fails on missing url field" <|
+            \() ->
+                let
+                    json =
+                        "{\"key\":\"k\",\"oldValue\":null,\"newValue\":null}"
+                in
+                Json.Decode.decodeString Storage.Event.storageEventDecoder json
+                    |> isErr
+                    |> Expect.equal True
+        , test "fails on missing key field" <|
+            \() ->
+                let
+                    json =
+                        "{\"oldValue\":null,\"newValue\":null,\"url\":\"http://x.com\"}"
+                in
+                Json.Decode.decodeString Storage.Event.storageEventDecoder json
+                    |> isErr
+                    |> Expect.equal True
+        , test "decodes event with empty string values" <|
+            \() ->
+                let
+                    json =
+                        "{\"key\":\"\",\"oldValue\":\"\",\"newValue\":\"\",\"url\":\"\"}"
+                in
+                Json.Decode.decodeString Storage.Event.storageEventDecoder json
+                    |> Expect.equal (Ok { key = Just "", oldValue = Just "", newValue = Just "", url = "" })
+        ]
+
+
+
+-- DECODE RAW VALUE TESTS
+
+
+decodeRawValueTests : Test
+decodeRawValueTests =
+    describe "decodeRawValue"
+        [ test "decodes Nothing as Nothing" <|
+            \() ->
+                Storage.Event.decodeRawValue Json.Decode.string Nothing
+                    |> Expect.equal Nothing
+        , test "decodes valid string" <|
+            \() ->
+                Storage.Event.decodeRawValue Json.Decode.string (Just "\"hello\"")
+                    |> Expect.equal (Just "hello")
+        , test "decodes valid int" <|
+            \() ->
+                Storage.Event.decodeRawValue Json.Decode.int (Just "42")
+                    |> Expect.equal (Just 42)
+        , test "decodes valid float" <|
+            \() ->
+                Storage.Event.decodeRawValue Json.Decode.float (Just "3.14")
+                    |> Expect.equal (Just 3.14)
+        , test "decodes valid bool" <|
+            \() ->
+                Storage.Event.decodeRawValue Json.Decode.bool (Just "true")
+                    |> Expect.equal (Just True)
+        , test "returns Nothing for invalid json" <|
+            \() ->
+                Storage.Event.decodeRawValue Json.Decode.int (Just "not-a-number")
+                    |> Expect.equal Nothing
+        , test "returns Nothing for type mismatch" <|
+            \() ->
+                Storage.Event.decodeRawValue Json.Decode.int (Just "\"hello\"")
+                    |> Expect.equal Nothing
+        , test "decodes list of ints" <|
+            \() ->
+                Storage.Event.decodeRawValue (Json.Decode.list Json.Decode.int) (Just "[1,2,3]")
+                    |> Expect.equal (Just [ 1, 2, 3 ])
+        , test "decodes nested object" <|
+            \() ->
+                Storage.Event.decodeRawValue (Json.Decode.field "x" Json.Decode.int) (Just "{\"x\":5}")
+                    |> Expect.equal (Just 5)
+        , test "returns Nothing for empty string" <|
+            \() ->
+                Storage.Event.decodeRawValue Json.Decode.string (Just "")
+                    |> Expect.equal Nothing
+        ]
+
+
+
+-- DECODE RESULT PURE TESTS
+
+
+decodeResultPureTests : Test
+decodeResultPureTests =
+    describe "decodeResultPure"
+        [ test "Nothing returns KeyNotFound" <|
+            \() ->
+                Storage.decodeResultPure (Key.string "my-key") Nothing
+                    |> Expect.equal (Err (Storage.KeyNotFound "my-key"))
+        , test "valid string decodes successfully" <|
+            \() ->
+                Storage.decodeResultPure (Key.string "k") (Just "\"hello\"")
+                    |> Expect.equal (Ok "hello")
+        , test "valid int decodes successfully" <|
+            \() ->
+                Storage.decodeResultPure (Key.int "k") (Just "42")
+                    |> Expect.equal (Ok 42)
+        , test "invalid json returns DecodingError" <|
+            \() ->
+                Storage.decodeResultPure (Key.int "k") (Just "not-json")
+                    |> isErr
+                    |> Expect.equal True
+        , test "type mismatch returns DecodingError" <|
+            \() ->
+                Storage.decodeResultPure (Key.int "k") (Just "\"hello\"")
+                    |> isErr
+                    |> Expect.equal True
+        , test "valid bool decodes successfully" <|
+            \() ->
+                Storage.decodeResultPure (Key.bool "k") (Just "true")
+                    |> Expect.equal (Ok True)
+        , test "valid float decodes successfully" <|
+            \() ->
+                Storage.decodeResultPure (Key.float "k") (Just "2.5")
+                    |> Expect.equal (Ok 2.5)
+        , test "custom key decodes successfully" <|
+            \() ->
+                let
+                    k =
+                        Key.key "k" (Json.Encode.list Json.Encode.int) (Json.Decode.list Json.Decode.int)
+                in
+                Storage.decodeResultPure k (Just "[1,2,3]")
+                    |> Expect.equal (Ok [ 1, 2, 3 ])
+        , test "DecodingError contains useful message" <|
+            \() ->
+                case Storage.decodeResultPure (Key.int "k") (Just "\"hello\"") of
+                    Err (Storage.DecodingError msg) ->
+                        Expect.true "error message is non-empty" (String.length msg > 0)
+
+                    _ ->
+                        Expect.fail "expected DecodingError"
+        ]
+
+
+
+-- DECODE WITH DEFAULT PURE TESTS
+
+
+decodeWithDefaultPureTests : Test
+decodeWithDefaultPureTests =
+    describe "decodeWithDefaultPure"
+        [ test "Nothing returns default" <|
+            \() ->
+                Storage.decodeWithDefaultPure (Key.string "k") "fallback" Nothing
+                    |> Expect.equal "fallback"
+        , test "valid value decodes" <|
+            \() ->
+                Storage.decodeWithDefaultPure (Key.string "k") "fallback" (Just "\"actual\"")
+                    |> Expect.equal "actual"
+        , test "invalid value returns default" <|
+            \() ->
+                Storage.decodeWithDefaultPure (Key.int "k") 0 (Just "not-a-number")
+                    |> Expect.equal 0
+        , test "type mismatch returns default" <|
+            \() ->
+                Storage.decodeWithDefaultPure (Key.int "k") -1 (Just "\"hello\"")
+                    |> Expect.equal -1
+        , test "valid int value decodes" <|
+            \() ->
+                Storage.decodeWithDefaultPure (Key.int "k") 0 (Just "99")
+                    |> Expect.equal 99
+        , test "valid bool value decodes" <|
+            \() ->
+                Storage.decodeWithDefaultPure (Key.bool "k") False (Just "true")
+                    |> Expect.equal True
+        ]
+
+
+
+-- IS SOMETHING TESTS
+
+
+isSomethingTests : Test
+isSomethingTests =
+    describe "isSomething"
+        [ test "Just returns True" <|
+            \() ->
+                Storage.isSomething (Just "x")
+                    |> Expect.equal True
+        , test "Nothing returns False" <|
+            \() ->
+                Storage.isSomething Nothing
+                    |> Expect.equal False
+        , test "Just 0 returns True" <|
+            \() ->
+                Storage.isSomething (Just 0)
+                    |> Expect.equal True
+        , test "Just empty string returns True" <|
+            \() ->
+                Storage.isSomething (Just "")
+                    |> Expect.equal True
+        ]
+
+
+
+-- MATCH KEY TESTS
+
+
+matchKeyTests : Test
+matchKeyTests =
+    let
+        sampleChange key =
+            { key = key
+            , oldValue = Just "old"
+            , newValue = Just "new"
+            , url = "http://example.com"
+            }
+
+        handler change =
+            change.url
+    in
+    describe "matchKey"
+        [ test "matching key returns Just" <|
+            \() ->
+                Storage.Event.matchKey "target" (sampleChange (Just "target")) handler
+                    |> Expect.equal (Just "http://example.com")
+        , test "non-matching key returns Nothing" <|
+            \() ->
+                Storage.Event.matchKey "target" (sampleChange (Just "other")) handler
+                    |> Expect.equal Nothing
+        , test "Nothing key returns Nothing" <|
+            \() ->
+                Storage.Event.matchKey "target" (sampleChange Nothing) handler
+                    |> Expect.equal Nothing
+        , test "empty string key matches empty string" <|
+            \() ->
+                Storage.Event.matchKey "" (sampleChange (Just "")) handler
+                    |> Expect.equal (Just "http://example.com")
+        , test "empty string key does not match non-empty" <|
+            \() ->
+                Storage.Event.matchKey "" (sampleChange (Just "x")) handler
+                    |> Expect.equal Nothing
+        ]
+
+
+
+-- SUB MAP TESTS
+
+
+subMapTests : Test
+subMapTests =
+    let
+        sampleChange =
+            { key = Just "k"
+            , oldValue = Just "old"
+            , newValue = Just "new"
+            , url = "http://example.com"
+            }
+
+        toUpper s =
+            String.toUpper s
+    in
+    describe "subMap"
+        [ test "maps OnChange tagger" <|
+            \() ->
+                let
+                    sub =
+                        Storage.Event.OnChange (\change -> change.url)
+
+                    mapped =
+                        Storage.Event.subMap toUpper sub
+                in
+                case mapped of
+                    Storage.Event.OnChange newTagger ->
+                        Expect.equal (newTagger sampleChange) "HTTP://EXAMPLE.COM"
+
+                    _ ->
+                        Expect.fail "expected OnChange"
+        , test "maps OnFiltered handler" <|
+            \() ->
+                let
+                    sub =
+                        Storage.Event.OnFiltered "key-name" (\change -> change.url)
+
+                    mapped =
+                        Storage.Event.subMap toUpper sub
+                in
+                case mapped of
+                    Storage.Event.OnFiltered name newHandler ->
+                        Expect.equal ( name, newHandler sampleChange ) ( "key-name", "HTTP://EXAMPLE.COM" )
+
+                    _ ->
+                        Expect.fail "expected OnFiltered"
+        , test "maps OnAnyChange message" <|
+            \() ->
+                let
+                    sub =
+                        Storage.Event.OnAnyChange "hello"
+
+                    mapped =
+                        Storage.Event.subMap toUpper sub
+                in
+                case mapped of
+                    Storage.Event.OnAnyChange msg ->
+                        Expect.equal msg "HELLO"
+
+                    _ ->
+                        Expect.fail "expected OnAnyChange"
+        ]
+
+
+
+-- TO MESSAGE TESTS
+
+
+toMessageTests : Test
+toMessageTests =
+    let
+        sampleChange =
+            { key = Just "target"
+            , oldValue = Just "old"
+            , newValue = Just "new"
+            , url = "http://example.com"
+            }
+
+        clearChange =
+            { key = Nothing
+            , oldValue = Nothing
+            , newValue = Nothing
+            , url = "http://example.com"
+            }
+    in
+    describe "toMessage"
+        [ test "OnChange always returns Just" <|
+            \() ->
+                Storage.Event.toMessage sampleChange (Storage.Event.OnChange (\c -> c.url))
+                    |> Expect.equal (Just "http://example.com")
+        , test "OnFiltered matching key returns Just" <|
+            \() ->
+                Storage.Event.toMessage sampleChange (Storage.Event.OnFiltered "target" (\c -> c.url))
+                    |> Expect.equal (Just "http://example.com")
+        , test "OnFiltered non-matching key returns Nothing" <|
+            \() ->
+                Storage.Event.toMessage sampleChange (Storage.Event.OnFiltered "other" (\c -> c.url))
+                    |> Expect.equal Nothing
+        , test "OnFiltered with Nothing key returns Nothing" <|
+            \() ->
+                Storage.Event.toMessage clearChange (Storage.Event.OnFiltered "target" (\c -> c.url))
+                    |> Expect.equal Nothing
+        , test "OnAnyChange always returns Just" <|
+            \() ->
+                Storage.Event.toMessage sampleChange (Storage.Event.OnAnyChange "ping")
+                    |> Expect.equal (Just "ping")
+        , test "OnAnyChange returns Just even for clear events" <|
+            \() ->
+                Storage.Event.toMessage clearChange (Storage.Event.OnAnyChange 42)
+                    |> Expect.equal (Just 42)
+        ]
+
+
+
+-- RESULT TO TASK TESTS
+
+
+resultToTaskTests : Test
+resultToTaskTests =
+    describe "resultToTask"
+        [ asyncTest "Ok converts to succeeding task"
+            (Storage.resultToTask (Ok "hello")
+                |> Task.map (\val -> Expect.equal val "hello")
+                |> Task.onError (\_ -> Task.succeed (Expect.fail "should not fail"))
+            )
+        , asyncTest "Err converts to failing task"
+            (Storage.resultToTask (Err (Storage.KeyNotFound "k"))
+                |> Task.map (\_ -> Expect.fail "should have failed")
+                |> Task.onError (\err ->
+                    case err of
+                        Storage.KeyNotFound name ->
+                            Task.succeed (Expect.equal name "k")
+
+                        _ ->
+                            Task.succeed (Expect.fail "wrong error")
+                )
+            )
+        , asyncTest "Err QuotaExceeded converts to failing task"
+            (Storage.resultToTask (Err Storage.QuotaExceeded)
+                |> Task.map (\_ -> Expect.fail "should have failed")
+                |> Task.onError (\err ->
+                    case err of
+                        Storage.QuotaExceeded ->
+                            Task.succeed Expect.pass
+
+                        _ ->
+                            Task.succeed (Expect.fail "wrong error")
+                )
+            )
         ]
 
 

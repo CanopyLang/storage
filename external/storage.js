@@ -193,36 +193,45 @@ var keyAt = F2(function(area, index) {
 
 
 /**
- * Listen for storage events on the window object.
- * Spawns a process that listens for 'storage' events and sends
- * raw event values to the effect manager via sendToSelf.
+ * Reference to the window object for event listener registration.
  *
- * @canopy-type (Value -> Task x ()) -> Task Never Process.Id
- * @name listen
+ * @canopy-type Node
+ * @name storageWindow
  */
-var listen = function(sendToSelf) {
-	return _Scheduler_spawn(_Scheduler_binding(function(callback) {
-		function handler(event) {
-			_Scheduler_rawSpawn(sendToSelf(event));
-		}
-		window.addEventListener('storage', handler);
-		return function() { window.removeEventListener('storage', handler); };
+var storageWindow = typeof window !== 'undefined'
+	? window
+	: { addEventListener: function(){}, removeEventListener: function(){} };
+
+
+/**
+ * Listen for events on a DOM node.
+ * Spawns a process that listens for the named event and sends
+ * raw event values to the effect manager via sendToSelf.
+ * Matches the exact pattern from browser.js.
+ *
+ * @canopy-type a -> String -> (Json.Decode.Value -> b) -> c
+ * @name on
+ */
+var on = F3(function(node, eventName, sendToSelf)
+{
+	return _Scheduler_spawn(_Scheduler_binding(function(callback)
+	{
+		function handler(event)	{ _Scheduler_rawSpawn(sendToSelf(event)); }
+		node.addEventListener(eventName, handler, false);
+		return function() { node.removeEventListener(eventName, handler); };
 	}));
-};
+});
 
 
 /**
  * Decode a storage event into a StorageChange record.
- * Extracts key, oldValue, newValue, url from the raw event.
+ * Extracts key, oldValue, newValue, url from the raw StorageEvent.
  *
- * @canopy-type Value -> { key : Maybe String, oldValue : Maybe String, newValue : Maybe String, url : String }
+ * @canopy-type Json.Decode.Decoder msg -> Json.Decode.Value -> Maybe msg
  * @name decodeStorageEvent
  */
-var decodeStorageEvent = function(event) {
-	return {
-		key: event.key === null ? _Maybe_Nothing : _Maybe_Just(event.key),
-		oldValue: event.oldValue === null ? _Maybe_Nothing : _Maybe_Just(event.oldValue),
-		newValue: event.newValue === null ? _Maybe_Nothing : _Maybe_Just(event.newValue),
-		url: event.url || ''
-	};
-};
+var decodeStorageEvent = F2(function(decoder, event)
+{
+	var result = _Json_runHelp(decoder, event);
+	return _Result_isOk(result) ? _Maybe_Just(result.a) : _Maybe_Nothing;
+});

@@ -4,7 +4,12 @@ effect module Storage.Event where { subscription = MySub } exposing
     , onAnyChange
     , StorageChange
     , TypedChange
+    , MySub(..)
     , subMap
+    , toMessage
+    , decodeRawValue
+    , storageEventDecoder
+    , matchKey
     )
 
 
@@ -147,7 +152,7 @@ init =
 
 
 type alias SelfMsg =
-    Json.Decode.Value
+    { event : Json.Decode.Value }
 
 
 onEffects : Platform.Router msg SelfMsg -> List (MySub msg) -> State msg -> Task Never (State msg)
@@ -158,27 +163,57 @@ onEffects router subs state =
 
         ( Just pid, [] ) ->
             Process.kill pid
-                |> Task.andThen (\_ -> Task.succeed { process = Nothing, subs = [] })
+                |> Task.andThen (succeedWith { process = Nothing, subs = [] })
 
         ( Nothing, _ ) ->
-            StorageFFI.listen (\event -> Platform.sendToSelf router event)
-                |> Task.andThen (\pid -> Task.succeed { process = Just pid, subs = subs })
+            StorageFFI.on StorageFFI.storageWindow "storage"
+                (\event -> Platform.sendToSelf router { event = event })
+                |> Task.andThen (succeedWithSubs subs)
 
         ( Just _, _ ) ->
             Task.succeed { state | subs = subs }
 
 
+succeedWith : State msg -> a -> Task Never (State msg)
+succeedWith newState _ =
+    Task.succeed newState
+
+
+succeedWithSubs : List (MySub msg) -> Process.Id -> Task Never (State msg)
+succeedWithSubs subs pid =
+    Task.succeed { process = Just pid, subs = subs }
+
+
 onSelfMsg : Platform.Router msg SelfMsg -> SelfMsg -> State msg -> Task Never (State msg)
-onSelfMsg router rawEvent state =
+onSelfMsg router selfMsg state =
     let
-        change =
-            StorageFFI.decodeStorageEvent rawEvent
+        maybeChange =
+            StorageFFI.decodeStorageEvent storageEventDecoder selfMsg.event
 
         messages =
-            List.filterMap (toMessage change) state.subs
+            case maybeChange of
+                Just change ->
+                    List.filterMap (toMessage change) state.subs
+
+                Nothing ->
+                    []
     in
     Task.sequence (List.map (Platform.sendToApp router) messages)
-        |> Task.andThen (\_ -> Task.succeed state)
+        |> Task.andThen (preserveState state)
+
+
+preserveState : State msg -> a -> Task Never (State msg)
+preserveState state _ =
+    Task.succeed state
+
+
+storageEventDecoder : Json.Decode.Decoder StorageChange
+storageEventDecoder =
+    Json.Decode.map4 StorageChange
+        (Json.Decode.field "key" (Json.Decode.nullable Json.Decode.string))
+        (Json.Decode.field "oldValue" (Json.Decode.nullable Json.Decode.string))
+        (Json.Decode.field "newValue" (Json.Decode.nullable Json.Decode.string))
+        (Json.Decode.field "url" (Json.Decode.string))
 
 
 toMessage : StorageChange -> MySub msg -> Maybe msg
@@ -188,19 +223,24 @@ toMessage change sub =
             Just (tagger change)
 
         OnFiltered keyName handler ->
-            case change.key of
-                Just k ->
-                    if k == keyName then
-                        Just (handler change)
-
-                    else
-                        Nothing
-
-                Nothing ->
-                    Nothing
+            matchKey keyName change handler
 
         OnAnyChange msg ->
             Just msg
+
+
+matchKey : String -> StorageChange -> (StorageChange -> msg) -> Maybe msg
+matchKey keyName change handler =
+    case change.key of
+        Just k ->
+            if k == keyName then
+                Just (handler change)
+
+            else
+                Nothing
+
+        Nothing ->
+            Nothing
 
 
 decodeRawValue : Json.Decode.Decoder a -> Maybe String -> Maybe a

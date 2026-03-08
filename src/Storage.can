@@ -9,6 +9,10 @@ module Storage exposing
     , keys
     , length
     , member
+    , decodeResultPure
+    , decodeWithDefaultPure
+    , isSomething
+    , resultToTask
     )
 
 
@@ -93,17 +97,40 @@ get area keyVal =
 
 decodeResult : Key a -> Maybe String -> Task Error a
 decodeResult keyVal maybeRaw =
+    resultToTask (decodeResultPure keyVal maybeRaw)
+
+
+{-| Pure version of decode result for testing.
+Converts a Maybe raw string into a Result using the key's decoder.
+-}
+decodeResultPure : Key a -> Maybe String -> Result Error a
+decodeResultPure keyVal maybeRaw =
     case maybeRaw of
         Nothing ->
-            Task.fail (KeyNotFound (Key.name keyVal))
+            Err (KeyNotFound (Key.name keyVal))
 
         Just raw ->
-            case Json.Decode.decodeString (Key.decoder keyVal) raw of
-                Ok value ->
-                    Task.succeed value
+            decodeString keyVal raw
 
-                Err err ->
-                    Task.fail (DecodingError (Json.Decode.errorToString err))
+
+decodeString : Key a -> String -> Result Error a
+decodeString keyVal raw =
+    case Json.Decode.decodeString (Key.decoder keyVal) raw of
+        Ok value ->
+            Ok value
+
+        Err err ->
+            Err (DecodingError (Json.Decode.errorToString err))
+
+
+resultToTask : Result Error a -> Task Error a
+resultToTask result =
+    case result of
+        Ok value ->
+            Task.succeed value
+
+        Err err ->
+            Task.fail err
 
 
 {-| Retrieve a value with a fallback default.
@@ -119,17 +146,30 @@ getWithDefault area keyVal default =
 
 decodeWithDefault : Key a -> a -> Maybe String -> Task Error a
 decodeWithDefault keyVal default maybeRaw =
+    Task.succeed (decodeWithDefaultPure keyVal default maybeRaw)
+
+
+{-| Pure version of decode with default for testing.
+Returns the decoded value or the default if the key is missing or decoding fails.
+-}
+decodeWithDefaultPure : Key a -> a -> Maybe String -> a
+decodeWithDefaultPure keyVal default maybeRaw =
     case maybeRaw of
         Nothing ->
-            Task.succeed default
+            default
 
         Just raw ->
-            case Json.Decode.decodeString (Key.decoder keyVal) raw of
-                Ok value ->
-                    Task.succeed value
+            decodeOrDefault keyVal default raw
 
-                Err _ ->
-                    Task.succeed default
+
+decodeOrDefault : Key a -> a -> String -> a
+decodeOrDefault keyVal default raw =
+    case Json.Decode.decodeString (Key.decoder keyVal) raw of
+        Ok value ->
+            value
+
+        Err _ ->
+            default
 
 
 {-| Check whether a key exists in storage without decoding the value.
