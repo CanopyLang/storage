@@ -234,30 +234,12 @@ clear area =
 {-| Get all keys currently stored in the storage area.
 
 Returns raw string key names. Useful for debugging or migration.
+Uses a single FFI call to retrieve all keys at once, avoiding
+stack overflow risk from recursive Task chains.
 -}
 keys : StorageArea -> Task Error (List String)
 keys area =
-    StorageFFI.storageLength area
-        |> Task.andThen (collectKeys area 0)
-
-
-collectKeys : StorageArea -> Int -> Int -> Task Error (List String)
-collectKeys area index total =
-    if index >= total then
-        Task.succeed []
-
-    else
-        StorageFFI.keyAt area index
-            |> Task.andThen
-                (\maybeKey ->
-                    case maybeKey of
-                        Just k ->
-                            collectKeys area (index + 1) total
-                                |> Task.map (\rest -> k :: rest)
-
-                        Nothing ->
-                            collectKeys area (index + 1) total
-                )
+    StorageFFI.allKeys area
 
 
 {-| Get the number of key/value pairs in the storage area.

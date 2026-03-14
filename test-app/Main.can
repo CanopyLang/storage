@@ -1,0 +1,24 @@
+module Main exposing (main)
+
+{-| A Platform.worker application that exercises the Storage.Event effect
+manager. Subscribes to cross-tab storage change events, which causes the
+runtime to call onEffects (with subs present, triggering the listener
+setup branch). When a storage event fires, onSelfMsg is called to decode
+it and dispatch messages to subscribers.
+-}
+
+import Platform
+import Storage.Event exposing (StorageChange)
+
+
+type Msg
+    = StorageChanged StorageChange
+
+
+main : Program () () Msg
+main =
+    Platform.worker
+        { init = \_ -> ( (), Cmd.none )
+        , update = \_ _ -> ( (), Cmd.none )
+        , subscriptions = \_ -> Storage.Event.onChange StorageChanged
+        }

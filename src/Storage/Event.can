@@ -5,11 +5,18 @@ effect module Storage.Event where { subscription = MySub } exposing
     , StorageChange
     , TypedChange
     , MySub(..)
+    , SelfMsg
+    , State
     , subMap
     , toMessage
     , decodeRawValue
     , storageEventDecoder
     , matchKey
+    , preserveState
+    , succeedWith
+    , succeedWithSubs
+    , buildKeyHandler
+    , extractMessages
     )
 
 
@@ -94,18 +101,19 @@ decoding fails, the corresponding field in `TypedChange` is `Nothing`.
 -}
 onKeyChange : Key a -> (TypedChange a -> msg) -> Sub msg
 onKeyChange keyVal tagger =
-    let
-        dec =
-            Key.decoder keyVal
+    subscription (OnFiltered (Key.name keyVal) (buildKeyHandler (Key.decoder keyVal) tagger))
 
-        handler change =
-            tagger
-                { oldValue = decodeRawValue dec change.oldValue
-                , newValue = decodeRawValue dec change.newValue
-                , url = change.url
-                }
-    in
-    subscription (OnFiltered (Key.name keyVal) handler)
+
+{-| Build the handler function for onKeyChange that decodes raw values
+and wraps them in a TypedChange record before passing to the user tagger.
+-}
+buildKeyHandler : Json.Decode.Decoder a -> (TypedChange a -> msg) -> StorageChange -> msg
+buildKeyHandler dec tagger change =
+    tagger
+        { oldValue = decodeRawValue dec change.oldValue
+        , newValue = decodeRawValue dec change.newValue
+        , url = change.url
+        }
 
 
 {-| Subscribe to know when ANY storage change happens, ignoring details.
@@ -191,15 +199,23 @@ onSelfMsg router selfMsg state =
             StorageFFI.decodeStorageEvent storageEventDecoder selfMsg.event
 
         messages =
-            case maybeChange of
-                Just change ->
-                    List.filterMap (toMessage change) state.subs
-
-                Nothing ->
-                    []
+            extractMessages maybeChange state
     in
     Task.sequence (List.map (Platform.sendToApp router) messages)
         |> Task.andThen (preserveState state)
+
+
+{-| Extract messages from a decoded storage event by filtering through
+active subscriptions. Pure logic extracted for testability.
+-}
+extractMessages : Maybe StorageChange -> State msg -> List msg
+extractMessages maybeChange state =
+    case maybeChange of
+        Just change ->
+            List.filterMap (toMessage change) state.subs
+
+        Nothing ->
+            []
 
 
 preserveState : State msg -> a -> Task Never (State msg)

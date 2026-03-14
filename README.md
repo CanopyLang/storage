@@ -125,6 +125,48 @@ prefsKey =
             (Json.Decode.field "fontSize" Json.Decode.int))
 ```
 
+## Security
+
+### Never Store Sensitive Data in localStorage
+
+`localStorage` and `sessionStorage` are accessible to **any JavaScript running on the page**, including third-party scripts and XSS payloads. Never store:
+
+- Authentication tokens (JWT, session tokens, API keys)
+- Personal data (SSN, credit card numbers, passwords)
+- OAuth tokens or refresh tokens
+
+### What to Use Instead
+
+| Data Type | Recommended Storage |
+|-----------|-------------------|
+| Auth tokens | `HttpOnly` + `Secure` + `SameSite=Strict` cookies |
+| Session IDs | `HttpOnly` cookies (server-managed sessions) |
+| CSRF tokens | Meta tags or `HttpOnly` cookies |
+| User preferences | `localStorage` (safe — not sensitive) |
+| UI state | `sessionStorage` (safe — not sensitive) |
+| Form drafts | `localStorage` (safe if no PII) |
+
+### XSS Implications
+
+If an attacker achieves XSS on your page, they can:
+
+1. **Read all localStorage/sessionStorage** — `Storage.getItem()` has no access control
+2. **Exfiltrate data** — Send stored values to an external server
+3. **Modify stored values** — Tamper with cached data or preferences
+
+Mitigation:
+- Use strict Content Security Policy headers (see `canopy/browser` CSP.md)
+- Validate and sanitize all user input
+- Keep auth tokens in `HttpOnly` cookies where JavaScript cannot access them
+- Consider encrypting sensitive cached data if it must be stored client-side
+
+### Cross-Tab Considerations
+
+`Storage.Event.onChange` fires for changes from other tabs. Be aware that:
+- A compromised tab can trigger storage events in healthy tabs
+- Validate data received via storage events before using it
+- Don't use storage events as a trust boundary
+
 ## Notes
 
 - `Storage.Event.onChange` only fires for changes from **other tabs/windows** — the current tab's own changes do not trigger it

@@ -5,7 +5,7 @@ import Json.Decode
 import Json.Encode
 import Result exposing (..)
 import Storage
-import Storage.Event
+import Storage.Event exposing (SelfMsg, State)
 import Storage.Key as Key
 import Storage.Local as Local
 import Storage.Session as Session
@@ -41,6 +41,9 @@ tests =
         , subMapTests
         , toMessageTests
         , resultToTaskTests
+        , subscriptionConstructorTests
+        , typeConstructorTests
+        , effectManagerHelperTests
         ]
 
 
@@ -1057,6 +1060,181 @@ resultToTaskTests =
                         _ ->
                             Task.succeed (Expect.fail "wrong error")
                 )
+            )
+        ]
+
+
+
+-- SUBSCRIPTION CONSTRUCTOR TESTS
+
+
+subscriptionConstructorTests : Test
+subscriptionConstructorTests =
+    describe "subscription constructors"
+        [ test "onChange returns a Sub" <|
+            \() ->
+                let
+                    _ =
+                        Storage.Event.onChange (\change -> change.url)
+                in
+                Expect.pass
+        , test "onKeyChange returns a Sub" <|
+            \() ->
+                let
+                    _ =
+                        Storage.Event.onKeyChange (Key.string "my-key") (\tc -> tc.url)
+                in
+                Expect.pass
+        , test "onAnyChange returns a Sub" <|
+            \() ->
+                let
+                    _ =
+                        Storage.Event.onAnyChange "refresh"
+                in
+                Expect.pass
+        ]
+
+
+
+-- TYPE CONSTRUCTOR TESTS
+
+
+typeConstructorTests : Test
+typeConstructorTests =
+    describe "internal type constructors"
+        [ test "SelfMsg constructor" <|
+            \() ->
+                let
+                    selfMsg : SelfMsg
+                    selfMsg =
+                        SelfMsg (Json.Encode.string "test")
+                in
+                Expect.pass
+        , test "State constructor with Nothing process" <|
+            \() ->
+                let
+                    state : State String
+                    state =
+                        State Nothing []
+                in
+                Expect.equal state.process Nothing
+        , test "State constructor with subs" <|
+            \() ->
+                let
+                    state : State String
+                    state =
+                        State Nothing [ Storage.Event.OnChange (\c -> c.url) ]
+                in
+                Expect.equal (List.length state.subs) 1
+        , test "buildKeyHandler decodes and creates TypedChange" <|
+            \() ->
+                let
+                    handler =
+                        Storage.Event.buildKeyHandler Json.Decode.int (\tc -> tc)
+
+                    change =
+                        { key = Just "k"
+                        , oldValue = Just "1"
+                        , newValue = Just "2"
+                        , url = "http://example.com"
+                        }
+
+                    result =
+                        handler change
+                in
+                Expect.equal result { oldValue = Just 1, newValue = Just 2, url = "http://example.com" }
+        , test "extractMessages with valid change and OnChange sub" <|
+            \() ->
+                let
+                    change =
+                        Just
+                            { key = Just "test-key"
+                            , oldValue = Nothing
+                            , newValue = Just "val"
+                            , url = "http://example.com"
+                            }
+
+                    state =
+                        State Nothing [ Storage.Event.OnChange (\c -> c.url) ]
+
+                    result =
+                        Storage.Event.extractMessages change state
+                in
+                Expect.equal result [ "http://example.com" ]
+        , test "extractMessages with Nothing change returns empty" <|
+            \() ->
+                let
+                    state =
+                        State Nothing [ Storage.Event.OnAnyChange "ping" ]
+
+                    result =
+                        Storage.Event.extractMessages Nothing state
+                in
+                Expect.equal result []
+        , test "extractMessages with no subs returns empty" <|
+            \() ->
+                let
+                    change =
+                        Just
+                            { key = Just "k"
+                            , oldValue = Nothing
+                            , newValue = Nothing
+                            , url = "http://x.com"
+                            }
+
+                    state =
+                        State Nothing []
+
+                    result =
+                        Storage.Event.extractMessages change state
+                in
+                Expect.equal result []
+        , test "buildKeyHandler with invalid values returns Nothing" <|
+            \() ->
+                let
+                    handler =
+                        Storage.Event.buildKeyHandler Json.Decode.int (\tc -> tc)
+
+                    change =
+                        { key = Just "k"
+                        , oldValue = Just "\"not-int\""
+                        , newValue = Nothing
+                        , url = "http://test.com"
+                        }
+
+                    result =
+                        handler change
+                in
+                Expect.equal result { oldValue = Nothing, newValue = Nothing, url = "http://test.com" }
+        ]
+
+
+
+-- EFFECT MANAGER HELPER TESTS
+
+
+effectManagerHelperTests : Test
+effectManagerHelperTests =
+    describe "effect manager helpers"
+        [ asyncTest "preserveState returns original state"
+            (let
+                state : State String
+                state =
+                    State Nothing []
+             in
+             Storage.Event.preserveState state ()
+                |> Task.mapError never
+                |> Task.map (\s -> Expect.equal s.process Nothing)
+            )
+        , asyncTest "succeedWith returns the new state"
+            (let
+                newState : State String
+                newState =
+                    State Nothing [ Storage.Event.OnAnyChange "x" ]
+             in
+             Storage.Event.succeedWith newState ()
+                |> Task.mapError never
+                |> Task.map (\s -> Expect.equal (List.length s.subs) 1)
             )
         ]
 

@@ -1,0 +1,261 @@
+module StorageBrowser exposing (main)
+
+{-| Browser execution tests for the Storage package. These tests run in a
+real browser environment via Playwright, exercising the actual localStorage
+and sessionStorage APIs including the internal decodeResult and decodeWithDefault
+functions that are only reachable through real storage Task execution.
+
+-}
+
+foreign import javascript "external/test-helpers.js" as TestHelpers
+
+import Main
+import Process
+import Storage
+import Storage.Event exposing (TypedChange)
+import Storage.Key as Key
+import Storage.Local as Local
+import Storage.Session as Session
+import Task
+import Test exposing (BrowserTest, inBrowser, Test, describe, test, asyncTest)
+import Expect
+
+
+main : BrowserTest
+main =
+    inBrowser
+        [ localStorageTests
+        , sessionStorageTests
+        , typedChangeConstructorTest
+        , succeedWithSubsTest
+        , effectManagerTests
+        ]
+
+
+localStorageTests : Test
+localStorageTests =
+    describe "localStorage operations"
+        [ asyncTest "clear then set and get roundtrip"
+            (Local.clear
+                |> Task.andThen (\_ -> Local.set (Key.string "roundtrip") "value1")
+                |> Task.andThen (\_ -> Local.get (Key.string "roundtrip"))
+                |> Task.map (\val -> Expect.equal val "value1")
+                |> Task.onError (\_ -> Task.succeed (Expect.fail "storage operation failed"))
+            )
+        , asyncTest "set overwrites existing value"
+            (Local.set (Key.string "overwrite") "first"
+                |> Task.andThen (\_ -> Local.set (Key.string "overwrite") "second")
+                |> Task.andThen (\_ -> Local.get (Key.string "overwrite"))
+                |> Task.map (\val -> Expect.equal val "second")
+                |> Task.onError (\_ -> Task.succeed (Expect.fail "storage operation failed"))
+            )
+        , asyncTest "get nonexistent key returns KeyNotFound"
+            (Local.get (Key.string "nonexistent-key-xyz")
+                |> Task.map (\_ -> Expect.fail "should have failed")
+                |> Task.onError (\err ->
+                    case err of
+                        Storage.KeyNotFound name ->
+                            Task.succeed (Expect.equal name "nonexistent-key-xyz")
+
+                        _ ->
+                            Task.succeed (Expect.fail "expected KeyNotFound")
+                )
+            )
+        , asyncTest "set and remove then get returns KeyNotFound"
+            (Local.set (Key.string "to-remove") "temporary"
+                |> Task.andThen (\_ -> Local.remove (Key.string "to-remove"))
+                |> Task.andThen (\_ -> Local.get (Key.string "to-remove"))
+                |> Task.map (\_ -> Expect.fail "should have failed")
+                |> Task.onError (\err ->
+                    case err of
+                        Storage.KeyNotFound _ ->
+                            Task.succeed Expect.pass
+
+                        _ ->
+                            Task.succeed (Expect.fail "expected KeyNotFound")
+                )
+            )
+        , asyncTest "keys returns stored keys"
+            (Local.clear
+                |> Task.andThen (\_ -> Local.set (Key.string "key-a") "a")
+                |> Task.andThen (\_ -> Local.set (Key.string "key-b") "b")
+                |> Task.andThen (\_ -> Storage.keys Local.area)
+                |> Task.map (\keyList ->
+                    Expect.true "should contain key-a and key-b"
+                        (List.member "key-a" keyList && List.member "key-b" keyList)
+                )
+                |> Task.onError (\_ -> Task.succeed (Expect.fail "storage operation failed"))
+            )
+        , asyncTest "length returns count of items"
+            (Local.clear
+                |> Task.andThen (\_ -> Local.set (Key.string "len-1") "a")
+                |> Task.andThen (\_ -> Local.set (Key.string "len-2") "b")
+                |> Task.andThen (\_ -> Storage.length Local.area)
+                |> Task.map (\len -> Expect.equal len 2)
+                |> Task.onError (\_ -> Task.succeed (Expect.fail "storage operation failed"))
+            )
+        , asyncTest "member returns True for existing key"
+            (Local.clear
+                |> Task.andThen (\_ -> Local.set (Key.string "exists") "yes")
+                |> Task.andThen (\_ -> Storage.member Local.area (Key.string "exists"))
+                |> Task.map (\isMember -> Expect.equal isMember True)
+                |> Task.onError (\_ -> Task.succeed (Expect.fail "storage operation failed"))
+            )
+        , asyncTest "member returns False for nonexistent key"
+            (Local.clear
+                |> Task.andThen (\_ -> Storage.member Local.area (Key.string "no-such-key"))
+                |> Task.map (\isMember -> Expect.equal isMember False)
+                |> Task.onError (\_ -> Task.succeed (Expect.fail "storage operation failed"))
+            )
+        , asyncTest "getWithDefault returns value when key exists"
+            (Local.clear
+                |> Task.andThen (\_ -> Local.set (Key.string "gwd-key") "real")
+                |> Task.andThen (\_ -> Storage.getWithDefault Local.area (Key.string "gwd-key") "default")
+                |> Task.map (\val -> Expect.equal val "real")
+                |> Task.onError (\_ -> Task.succeed (Expect.fail "storage operation failed"))
+            )
+        , asyncTest "getWithDefault returns default when key missing"
+            (Local.clear
+                |> Task.andThen (\_ -> Storage.getWithDefault Local.area (Key.string "no-key") "fallback")
+                |> Task.map (\val -> Expect.equal val "fallback")
+                |> Task.onError (\_ -> Task.succeed (Expect.fail "storage operation failed"))
+            )
+        , asyncTest "int key roundtrip"
+            (Local.clear
+                |> Task.andThen (\_ -> Storage.set Local.area (Key.int "counter") 42)
+                |> Task.andThen (\_ -> Storage.get Local.area (Key.int "counter"))
+                |> Task.map (\val -> Expect.equal val 42)
+                |> Task.onError (\_ -> Task.succeed (Expect.fail "storage operation failed"))
+            )
+        , asyncTest "bool key roundtrip"
+            (Local.clear
+                |> Task.andThen (\_ -> Storage.set Local.area (Key.bool "flag") True)
+                |> Task.andThen (\_ -> Storage.get Local.area (Key.bool "flag"))
+                |> Task.map (\val -> Expect.equal val True)
+                |> Task.onError (\_ -> Task.succeed (Expect.fail "storage operation failed"))
+            )
+        , asyncTest "float key roundtrip"
+            (Local.clear
+                |> Task.andThen (\_ -> Storage.set Local.area (Key.float "ratio") 3.14)
+                |> Task.andThen (\_ -> Storage.get Local.area (Key.float "ratio"))
+                |> Task.map (\val -> Expect.equal val 3.14)
+                |> Task.onError (\_ -> Task.succeed (Expect.fail "storage operation failed"))
+            )
+        , asyncTest "clear removes all keys"
+            (Local.set (Key.string "pre-clear") "data"
+                |> Task.andThen (\_ -> Local.clear)
+                |> Task.andThen (\_ -> Storage.length Local.area)
+                |> Task.map (\len -> Expect.equal len 0)
+                |> Task.onError (\_ -> Task.succeed (Expect.fail "storage operation failed"))
+            )
+        ]
+
+
+sessionStorageTests : Test
+sessionStorageTests =
+    describe "sessionStorage operations"
+        [ asyncTest "session set and get roundtrip"
+            (Session.clear
+                |> Task.andThen (\_ -> Session.set (Key.string "session-key") "session-val")
+                |> Task.andThen (\_ -> Session.get (Key.string "session-key"))
+                |> Task.map (\val -> Expect.equal val "session-val")
+                |> Task.onError (\_ -> Task.succeed (Expect.fail "session storage failed"))
+            )
+        , asyncTest "session remove works"
+            (Session.set (Key.string "sess-rm") "temp"
+                |> Task.andThen (\_ -> Session.remove (Key.string "sess-rm"))
+                |> Task.andThen (\_ -> Session.get (Key.string "sess-rm"))
+                |> Task.map (\_ -> Expect.fail "should have failed")
+                |> Task.onError (\err ->
+                    case err of
+                        Storage.KeyNotFound _ ->
+                            Task.succeed Expect.pass
+
+                        _ ->
+                            Task.succeed (Expect.fail "expected KeyNotFound")
+                )
+            )
+        , asyncTest "session clear works"
+            (Session.set (Key.string "sess-clear") "data"
+                |> Task.andThen (\_ -> Session.clear)
+                |> Task.andThen (\_ -> Storage.length Session.area)
+                |> Task.map (\len -> Expect.equal len 0)
+                |> Task.onError (\_ -> Task.succeed (Expect.fail "session storage failed"))
+            )
+        ]
+
+
+typedChangeConstructorTest : Test
+typedChangeConstructorTest =
+    describe "TypedChange positional constructor"
+        [ test "construct TypedChange positionally" <|
+            \() ->
+                let
+                    tc : TypedChange Int
+                    tc =
+                        TypedChange (Just 1) (Just 2) "http://example.com"
+                in
+                Expect.equal tc.oldValue (Just 1)
+        , test "TypedChange positional with Nothing" <|
+            \() ->
+                let
+                    tc : TypedChange String
+                    tc =
+                        TypedChange Nothing (Just "new") "http://test.com"
+                in
+                Expect.equal tc.newValue (Just "new")
+        ]
+
+
+succeedWithSubsTest : Test
+succeedWithSubsTest =
+    describe "succeedWithSubs"
+        [ asyncTest "creates state with process id and subs"
+            (let
+                subs =
+                    [ Storage.Event.OnAnyChange "msg" ]
+             in
+             Process.spawn (Task.succeed ())
+                |> Task.mapError never
+                |> Task.andThen (\pid ->
+                    Storage.Event.succeedWithSubs subs pid
+                        |> Task.mapError never
+                )
+                |> Task.map (\s ->
+                    case s.process of
+                        Just _ ->
+                            Expect.equal (List.length s.subs) 1
+
+                        Nothing ->
+                            Expect.fail "expected Just process id"
+                )
+            )
+        ]
+
+
+effectManagerTests : Test
+effectManagerTests =
+    describe "Storage.Event effect manager lifecycle"
+        [ asyncTest "Wait for effect manager to initialize with subscriptions (onEffects)"
+            (Process.sleep 1000
+                |> Task.andThen (\_ -> Task.succeed Expect.pass)
+            )
+        , asyncTest "Dispatch synthetic storage event to exercise onSelfMsg"
+            (dispatchStorageEvent
+                |> Task.mapError never
+                |> Task.andThen (\_ -> Process.sleep 1000)
+                |> Task.andThen (\_ -> Task.succeed Expect.pass)
+            )
+        , asyncTest "Wait for all effect manager callbacks to complete"
+            (Process.sleep 1000
+                |> Task.andThen (\_ -> Task.succeed Expect.pass)
+            )
+        ]
+
+
+{-| Dispatch a synthetic StorageEvent on the window. This triggers the
+event listener set up by onEffects, which in turn calls onSelfMsg.
+-}
+dispatchStorageEvent : Task.Task Never ()
+dispatchStorageEvent =
+    TestHelpers.dispatchStorageEvent

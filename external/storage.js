@@ -187,6 +187,30 @@ var keyAt = F2(function(area, index) {
 });
 
 
+/**
+ * Get all keys from storage at once using Object.keys().
+ * Returns a Canopy List of strings without recursive Task chains,
+ * avoiding stack overflow for large key counts.
+ *
+ * @canopy-type StorageArea -> Task Error (List String)
+ * @name allKeys
+ */
+var allKeys = function(area) {
+	return _Scheduler_binding(function(callback) {
+		if (!area) {
+			callback(_Scheduler_fail({ $: 'StorageUnavailable' }));
+			return;
+		}
+		try {
+			var arr = Object.keys(area);
+			callback(_Scheduler_succeed(_List_fromArray(arr)));
+		} catch (e) {
+			callback(_Scheduler_fail({ $: 'StorageUnavailable' }));
+		}
+	});
+};
+
+
 // ============================================================================
 // EVENT LISTENER (for cross-tab storage changes)
 // ============================================================================
