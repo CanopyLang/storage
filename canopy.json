@@ -7,7 +7,8 @@
     "exposed-modules": {
         "Core": [
             "Storage",
-            "Storage.Key"
+            "Storage.Key",
+            "Storage.Namespace"
         ],
         "Storage Areas": [
             "Storage.Local",

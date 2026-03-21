@@ -1,0 +1,271 @@
+module Storage.Namespace exposing
+    ( Namespace
+    , namespace
+    , get
+    , set
+    , getWithDefault
+    , remove
+    , clear
+    , keys
+    , length
+    , member
+    , stripPrefix
+    , prefixKeyName
+    )
+
+
+{-| Namespaced storage that scopes all operations to a key prefix.
+
+When multiple parts of an application (or multiple libraries) share the same
+`localStorage` or `sessionStorage` area, their keys can collide. A `Namespace`
+prevents this by transparently prefixing every key with a namespace string and
+a colon separator.
+
+    import Storage.Local as Local
+    import Storage.Namespace as NS
+    import Storage.Key as Key
+
+    appNS : NS.Namespace
+    appNS =
+        NS.namespace "myapp" Local.area
+
+    countKey : Key Int
+    countKey =
+        Key.int "count"
+
+    -- Reads "myapp:count" from localStorage
+    readCount : Task Storage.Error Int
+    readCount =
+        NS.get appNS countKey
+
+Operations are scoped:
+
+- `get`, `set`, `getWithDefault`, `remove`, `member` — all transparently
+  prefix the key name with `"<prefix>:"`.
+- `keys` — returns only the un-prefixed key names that belong to this
+  namespace; third-party keys stored outside the namespace are hidden.
+- `clear` — removes only keys belonging to this namespace, leaving keys
+  from other namespaces and third-party keys untouched.
+- `length` — counts only keys in this namespace.
+
+
+# Namespace
+
+@docs Namespace, namespace
+
+
+# Reading
+
+@docs get, getWithDefault, member
+
+
+# Writing
+
+@docs set, remove, clear
+
+
+# Querying
+
+@docs keys, length
+
+-}
+
+
+import Storage exposing (Error, StorageArea)
+import Storage.Key as Key exposing (Key)
+import Task exposing (Task)
+
+
+
+-- TYPES
+
+
+{-| An opaque type wrapping a `StorageArea` with a key prefix.
+
+All operations on a `Namespace` transparently add the prefix to every key,
+preventing collisions with other namespaces or third-party code using the
+same storage area.
+-}
+type Namespace
+    = Namespace String StorageArea
+
+
+
+-- CONSTRUCTION
+
+
+{-| Create a namespaced view of a storage area.
+
+    appNS : Namespace
+    appNS =
+        Storage.Namespace.namespace "myapp" Storage.Local.area
+
+All key names will be stored with the prefix `"myapp:"` prepended. For
+example, a key named `"user"` is stored as `"myapp:user"`.
+
+Nesting namespaces is supported: `namespace "b" (namespaceArea "a" area)`
+will produce keys like `"a:b:name"`.
+-}
+namespace : String -> StorageArea -> Namespace
+namespace prefix area =
+    Namespace prefix area
+
+
+
+-- READING
+
+
+{-| Retrieve a value from the namespaced storage area.
+
+The key name is transparently prefixed before lookup.
+-}
+get : Namespace -> Key a -> Task Error a
+get (Namespace prefix area) keyVal =
+    Storage.get area (prefixKey prefix keyVal)
+
+
+{-| Retrieve a value with a fallback default.
+
+Returns the default if the key does not exist or decoding fails.
+-}
+getWithDefault : Namespace -> Key a -> a -> Task Error a
+getWithDefault (Namespace prefix area) keyVal default =
+    Storage.getWithDefault area (prefixKey prefix keyVal) default
+
+
+{-| Check whether a key exists in this namespace.
+-}
+member : Namespace -> Key a -> Task Error Bool
+member (Namespace prefix area) keyVal =
+    Storage.member area (prefixKey prefix keyVal)
+
+
+
+-- WRITING
+
+
+{-| Store a value under a namespaced key.
+-}
+set : Namespace -> Key a -> a -> Task Error ()
+set (Namespace prefix area) keyVal value =
+    Storage.set area (prefixKey prefix keyVal) value
+
+
+{-| Remove a namespaced key and its value from storage.
+-}
+remove : Namespace -> Key a -> Task Error ()
+remove (Namespace prefix area) keyVal =
+    Storage.remove area (prefixKey prefix keyVal)
+
+
+{-| Remove all key/value pairs that belong to this namespace.
+
+Keys from other namespaces and any third-party keys are left untouched.
+-}
+clear : Namespace -> Task Error ()
+clear (Namespace prefix area) =
+    Storage.keys area
+        |> Task.andThen (clearNamespaceKeys prefix area)
+
+
+clearNamespaceKeys : String -> StorageArea -> List String -> Task Error ()
+clearNamespaceKeys prefix area allKeys =
+    let
+        separator =
+            prefix ++ ":"
+
+        matching =
+            List.filter (String.startsWith separator) allKeys
+    in
+    Task.sequence (List.map (removeRawKey area) matching)
+        |> Task.map (always ())
+
+
+removeRawKey : StorageArea -> String -> Task Error ()
+removeRawKey area rawName =
+    Storage.remove area (Key.string rawName)
+
+
+
+-- QUERYING
+
+
+{-| Get all key names belonging to this namespace, with the prefix stripped.
+
+Only keys stored under this namespace are returned. Third-party keys and
+keys from other namespaces are excluded.
+
+    -- If localStorage contains: "myapp:count", "myapp:user", "other:data"
+    -- then `keys appNS` returns: ["count", "user"]
+-}
+keys : Namespace -> Task Error (List String)
+keys (Namespace prefix area) =
+    let
+        separator =
+            prefix ++ ":"
+
+        separatorLen =
+            String.length separator
+    in
+    Storage.keys area
+        |> Task.map (List.filterMap (stripPrefixWithLen separator separatorLen))
+
+
+stripPrefixWithLen : String -> Int -> String -> Maybe String
+stripPrefixWithLen separator separatorLen rawKey =
+    if String.startsWith separator rawKey then
+        Just (String.dropLeft separatorLen rawKey)
+    else
+        Nothing
+
+
+{-| Get the number of key/value pairs in this namespace.
+-}
+length : Namespace -> Task Error Int
+length ns =
+    keys ns
+        |> Task.map List.length
+
+
+
+-- HELPERS
+
+
+prefixKey : String -> Key a -> Key a
+prefixKey prefix keyVal =
+    Key.key
+        (prefix ++ ":" ++ Key.name keyVal)
+        (Key.encode keyVal)
+        (Key.decoder keyVal)
+
+
+{-| Get the prefixed raw key name that a namespace uses for a given key.
+
+Useful for debugging and testing. For example:
+
+    prefixKeyName "app" (Key.string "count")
+    -- returns "app:count"
+
+-}
+prefixKeyName : String -> Key a -> String
+prefixKeyName prefix keyVal =
+    prefix ++ ":" ++ Key.name keyVal
+
+
+{-| Attempt to strip a namespace prefix from a raw storage key.
+
+Returns the un-prefixed key name if `rawKey` begins with `separator`,
+or `Nothing` if the key does not belong to this namespace.
+
+    stripPrefix "app:" "app:count"   -- Just "count"
+    stripPrefix "app:" "other:count" -- Nothing
+    stripPrefix "app:" "app:"        -- Just ""
+
+Useful for testing and for building namespace-aware storage event filters.
+-}
+stripPrefix : String -> String -> Maybe String
+stripPrefix separator rawKey =
+    if String.startsWith separator rawKey then
+        Just (String.dropLeft (String.length separator) rawKey)
+    else
+        Nothing

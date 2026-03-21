@@ -8,6 +8,7 @@ import Storage
 import Storage.Event exposing (SelfMsg, State)
 import Storage.Key as Key
 import Storage.Local as Local
+import Storage.Namespace as NS
 import Storage.Session as Session
 import Task
 import Test exposing (..)
@@ -44,6 +45,7 @@ tests =
         , subscriptionConstructorTests
         , typeConstructorTests
         , effectManagerHelperTests
+        , namespaceTests
         ]
 
 
@@ -1236,6 +1238,204 @@ effectManagerHelperTests =
                 |> Task.mapError never
                 |> Task.map (\s -> Expect.equal (List.length s.subs) 1)
             )
+        ]
+
+
+
+-- NAMESPACE TESTS
+
+
+namespaceTests : Test
+namespaceTests =
+    describe "Storage.Namespace"
+        [ describe "prefixKeyName"
+            [ test "prefixes key name with namespace and colon" <|
+                \() ->
+                    NS.prefixKeyName "app" (Key.string "count")
+                        |> Expect.equal "app:count"
+            , test "prefixes int key" <|
+                \() ->
+                    NS.prefixKeyName "myns" (Key.int "score")
+                        |> Expect.equal "myns:score"
+            , test "prefixes float key" <|
+                \() ->
+                    NS.prefixKeyName "ns" (Key.float "ratio")
+                        |> Expect.equal "ns:ratio"
+            , test "prefixes bool key" <|
+                \() ->
+                    NS.prefixKeyName "flags" (Key.bool "enabled")
+                        |> Expect.equal "flags:enabled"
+            , test "empty prefix produces colon-prefixed key" <|
+                \() ->
+                    NS.prefixKeyName "" (Key.string "x")
+                        |> Expect.equal ":x"
+            , test "prefix with existing colon in key name" <|
+                \() ->
+                    NS.prefixKeyName "app" (Key.string "user:settings")
+                        |> Expect.equal "app:user:settings"
+            , test "namespace with colons in prefix" <|
+                \() ->
+                    NS.prefixKeyName "org:team" (Key.string "config")
+                        |> Expect.equal "org:team:config"
+            ]
+        , describe "stripPrefix"
+            [ test "matching prefix returns stripped key" <|
+                \() ->
+                    NS.stripPrefix "app:" "app:count"
+                        |> Expect.equal (Just "count")
+            , test "non-matching prefix returns Nothing" <|
+                \() ->
+                    NS.stripPrefix "app:" "other:count"
+                        |> Expect.equal Nothing
+            , test "exact separator match returns empty string" <|
+                \() ->
+                    NS.stripPrefix "app:" "app:"
+                        |> Expect.equal (Just "")
+            , test "empty key returns Nothing for non-empty separator" <|
+                \() ->
+                    NS.stripPrefix "app:" ""
+                        |> Expect.equal Nothing
+            , test "partial prefix match returns Nothing" <|
+                \() ->
+                    NS.stripPrefix "app:" "ap:count"
+                        |> Expect.equal Nothing
+            , test "longer key retains rest after prefix" <|
+                \() ->
+                    NS.stripPrefix "ns:" "ns:user:prefs"
+                        |> Expect.equal (Just "user:prefs")
+            , test "empty separator matches everything (strips nothing)" <|
+                \() ->
+                    NS.stripPrefix "" "anything"
+                        |> Expect.equal (Just "anything")
+            , test "third-party key without separator returns Nothing" <|
+                \() ->
+                    NS.stripPrefix "app:" "appcount"
+                        |> Expect.equal Nothing
+            ]
+        , describe "namespace construction"
+            [ test "namespace creates a Namespace value" <|
+                \() ->
+                    let
+                        _ =
+                            NS.namespace "myapp" Local.area
+                    in
+                    Expect.pass
+            , test "namespace get creates a Task" <|
+                \() ->
+                    let
+                        ns =
+                            NS.namespace "myapp" Local.area
+
+                        _ =
+                            NS.get ns (Key.string "key")
+                    in
+                    Expect.pass
+            , test "namespace set creates a Task" <|
+                \() ->
+                    let
+                        ns =
+                            NS.namespace "myapp" Local.area
+
+                        _ =
+                            NS.set ns (Key.int "score") 42
+                    in
+                    Expect.pass
+            , test "namespace remove creates a Task" <|
+                \() ->
+                    let
+                        ns =
+                            NS.namespace "myapp" Local.area
+
+                        _ =
+                            NS.remove ns (Key.string "key")
+                    in
+                    Expect.pass
+            , test "namespace clear creates a Task" <|
+                \() ->
+                    let
+                        ns =
+                            NS.namespace "myapp" Local.area
+
+                        _ =
+                            NS.clear ns
+                    in
+                    Expect.pass
+            , test "namespace keys creates a Task" <|
+                \() ->
+                    let
+                        ns =
+                            NS.namespace "myapp" Local.area
+
+                        _ =
+                            NS.keys ns
+                    in
+                    Expect.pass
+            , test "namespace length creates a Task" <|
+                \() ->
+                    let
+                        ns =
+                            NS.namespace "myapp" Local.area
+
+                        _ =
+                            NS.length ns
+                    in
+                    Expect.pass
+            , test "namespace member creates a Task" <|
+                \() ->
+                    let
+                        ns =
+                            NS.namespace "myapp" Local.area
+
+                        _ =
+                            NS.member ns (Key.bool "flag")
+                    in
+                    Expect.pass
+            , test "namespace getWithDefault creates a Task" <|
+                \() ->
+                    let
+                        ns =
+                            NS.namespace "myapp" Local.area
+
+                        _ =
+                            NS.getWithDefault ns (Key.int "count") 0
+                    in
+                    Expect.pass
+            ]
+        , describe "key isolation (pure)"
+            [ test "prefixKeyName isolates keys between namespaces" <|
+                \() ->
+                    let
+                        key1 =
+                            NS.prefixKeyName "ns1" (Key.string "item")
+
+                        key2 =
+                            NS.prefixKeyName "ns2" (Key.string "item")
+                    in
+                    Expect.notEqual key1 key2
+            , test "stripPrefix correctly filters keys for one namespace" <|
+                \() ->
+                    let
+                        allKeys =
+                            [ "app:count", "app:user", "lib:session", "other" ]
+
+                        separator =
+                            "app:"
+
+                        appKeys =
+                            List.filterMap (NS.stripPrefix separator) allKeys
+                    in
+                    Expect.equal appKeys [ "count", "user" ]
+            , test "stripPrefix excludes third-party keys" <|
+                \() ->
+                    let
+                        allKeys =
+                            [ "app:count", "ANALYTICS_TOKEN", "_ga", "app:user" ]
+
+                        appKeys =
+                            List.filterMap (NS.stripPrefix "app:") allKeys
+                    in
+                    Expect.equal appKeys [ "count", "user" ]
+            ]
         ]
 
 
