@@ -6,3 +6,5 @@ doc*.json
 tests/.elm
 *~
 canopy-stuff/
+output/
+*.elco
